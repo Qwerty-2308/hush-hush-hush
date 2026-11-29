@@ -7,14 +7,14 @@ import { request } from "./client";
  * @param {string} params.runId
  * @param {string} params.findingId
  * @param {string} params.sourceName
- * @param {boolean} [params.allowAi=true]
+ * @param {boolean} [params.allowAi=false]
  * @returns {Promise<any>}
  */
 export async function explainFinding({
   runId,
   findingId,
   sourceName,
-  allowAi = true,
+  allowAi = false,
 }) {
   return await request("/api/explain", {
     method: "POST",
@@ -25,7 +25,7 @@ export async function explainFinding({
       runId,
       findingId,
       sourceName,
-      allowAi,
+      allowAi: allowAi === true,
     }),
   });
 }

@@ -3,6 +3,7 @@ import { Paperclip, Send, X, FileSpreadsheet, AlertCircle } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { formatFileSize } from "@/lib/formatters";
 import { validateWorkbookFile } from "@/lib/fileValidation";
+import { AI_CONSENT_TEXT, MAX_CONTEXT_CHARS } from "@/lib/ai";
 
 export function ChatComposer({
   file,
@@ -10,6 +11,8 @@ export function ChatComposer({
   onFileRemove,
   onSend,
   loading = false,
+  aiConsent = false,
+  onAiConsentChange,
 }) {
   const [text, setText] = useState("");
   const [validationError, setValidationError] = useState(null);
@@ -48,7 +51,7 @@ export function ChatComposer({
     if (!canSend) return;
 
     const trimmedText = text.trim();
-    onSend({ file, text: trimmedText });
+    onSend({ file, text: trimmedText, allowAi: aiConsent === true });
     setText("");
     setValidationError(null);
   };
@@ -104,6 +107,18 @@ export function ChatComposer({
           </div>
         )}
 
+        {/* AI consent: off by default, one tick covers this send and later questions */}
+        <label className="flex items-start gap-2 px-1 text-[11px] text-slate-500 leading-snug cursor-pointer">
+          <input
+            type="checkbox"
+            checked={aiConsent === true}
+            onChange={(e) => onAiConsentChange && onAiConsentChange(e.target.checked)}
+            disabled={loading}
+            className="mt-0.5"
+          />
+          <span>{AI_CONSENT_TEXT}</span>
+        </label>
+
         {/* Input Bar */}
         <div className="flex items-center gap-2">
           {/* Hidden file input */}
@@ -135,6 +150,7 @@ export function ChatComposer({
             onChange={(e) => setText(e.target.value)}
             onKeyDown={handleKeyDown}
             placeholder="Ask about the workbook..."
+            maxLength={MAX_CONTEXT_CHARS}
             disabled={loading}
             className="flex-1 bg-transparent text-sm text-slate-800 placeholder:text-slate-400 outline-none px-2"
           />

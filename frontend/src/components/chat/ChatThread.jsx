@@ -156,13 +156,18 @@ export function ChatThread({
                   </p>
                 </div>
                 {msg.answerText ? (
-                  <p className="text-sm text-slate-800 leading-relaxed whitespace-pre-wrap">
-                    {msg.answerText}
-                  </p>
+                  <>
+                    <p className="text-sm text-slate-800 leading-relaxed whitespace-pre-wrap">
+                      {msg.answerText}
+                    </p>
+                    <p className="text-[11px] text-slate-400">
+                      AI-written from derived counts and labels. Unverified; the engine's verdicts and findings are the record.
+                    </p>
+                  </>
                 ) : (
-                  <pre className="text-xs font-mono bg-neutral-50 p-3 rounded-md border border-neutral-200 overflow-x-auto text-slate-700">
-                    {JSON.stringify(msg.rawResponse, null, 2)}
-                  </pre>
+                  <p className="text-sm text-slate-700 leading-relaxed">
+                    {msg.notice || "No answer was returned."}
+                  </p>
                 )}
               </div>
             </div>

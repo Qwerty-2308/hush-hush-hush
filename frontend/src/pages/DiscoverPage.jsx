@@ -6,6 +6,7 @@ import { explainFinding } from "@/api/explain";
 import { askQuestion } from "@/api/query";
 import { buildAutoReview } from "@/lib/review";
 import { validateWorkbookFile } from "@/lib/fileValidation";
+import { describeAi, describeError } from "@/lib/ai";
 
 export function DiscoverPage() {
   const [messages, setMessages] = useState([
@@ -18,8 +19,12 @@ export function DiscoverPage() {
   const [loading, setLoading] = useState(false);
   const [lastRun, setLastRun] = useState(null);
   const [explanations, setExplanations] = useState({});
+  // AI is off until the user ticks the consent box in the composer.
+  const [aiConsent, setAiConsent] = useState(false);
 
   const hiddenInputRef = useRef(null);
+  // What each upload was sent with, so Retry repeats the same input (never wider than the original consent).
+  const analyzeOptsRef = useRef(new Map());
 
   const handleFileSelect = (selectedFile) => {
     setFile(selectedFile);
@@ -58,9 +63,10 @@ export function DiscoverPage() {
     }
   };
 
-  const handleAnalyze = async (fileToAnalyze) => {
+  const handleAnalyze = async (fileToAnalyze, opts = {}) => {
     const targetFile = fileToAnalyze || file;
     if (!targetFile || loading) return null;
+    analyzeOptsRef.current.set(targetFile, { context: opts.context, allowAi: opts.allowAi === true });
 
     setLoading(true);
 
@@ -86,7 +92,10 @@ export function DiscoverPage() {
     setFile(null);
 
     try {
-      const data = await analyzeWorkbook(targetFile);
+      const data = await analyzeWorkbook(targetFile, {
+        context: opts.context,
+        allowAi: opts.allowAi === true,
+      });
       const review = buildAutoReview(data);
 
       const runInfo = {
@@ -108,6 +117,19 @@ export function DiscoverPage() {
             : msg
         )
       );
+      if (data.insight) {
+        const ai = describeAi(data.insight);
+        setMessages((prev) => [
+          ...prev,
+          {
+            id: `insight-${Date.now()}`,
+            kind: "assistant-answer",
+            answerText: ai.answerText,
+            notice: ai.notice,
+            rawResponse: data.insight,
+          },
+        ]);
+      }
       return runInfo;
     } catch (err) {
       setMessages((prev) =>
@@ -131,7 +153,7 @@ export function DiscoverPage() {
     }
   };
 
-  const handleAsk = async (question, overrideRun) => {
+  const handleAsk = async (question, overrideRun, allowAi = false) => {
     if (!question || !question.trim()) return;
 
     const activeRun = overrideRun || lastRun;
@@ -175,13 +197,10 @@ export function DiscoverPage() {
         runId: activeRun.runId,
         sourceName: activeRun.sourceName,
         question,
+        allowAi: allowAi === true,
       });
 
-      const answerText =
-        (typeof response?.answer === "string" && response.answer.trim()) ||
-        (typeof response?.summary === "string" && response.summary.trim()) ||
-        (typeof response?.text === "string" && response.text.trim()) ||
-        "";
+      const { answerText, notice } = describeAi(response);
 
       setMessages((prev) =>
         prev.map((msg) =>
@@ -190,23 +209,14 @@ export function DiscoverPage() {
                 id: `answer-${Date.now()}`,
                 kind: "assistant-answer",
                 answerText,
+                notice,
                 rawResponse: response,
               }
             : msg
         )
       );
     } catch (err) {
-      const isNotConnected =
-        err?.status === 404 ||
-        err?.status === 405 ||
-        err?.code === "HTTP_404" ||
-        err?.code === "HTTP_405" ||
-        err?.name === "TypeError" ||
-        !err?.code;
-
-      const errorMessage = isNotConnected
-        ? "The question service isn't connected yet. Your question stays here and will work as soon as the backend wires it up."
-        : `${err?.code ? `${err.code}: ` : ""}${err?.message || "An error occurred."}`;
+      const errorMessage = describeError(err, "An error occurred.");
 
       setMessages((prev) =>
         prev.map((msg) =>
@@ -222,22 +232,24 @@ export function DiscoverPage() {
     }
   };
 
-  const handleComposerSend = async ({ file: targetFile, text: questionText }) => {
-    if (targetFile && questionText) {
-      const newRun = await handleAnalyze(targetFile);
-      if (newRun) {
-        await handleAsk(questionText, newRun);
-      }
-    } else if (targetFile) {
-      await handleAnalyze(targetFile);
+  const handleComposerSend = async ({ file: targetFile, text: questionText, allowAi }) => {
+    if (targetFile) {
+      // One submit: the typed text becomes the insight context. A blank text with
+      // AI consent asks the server for the basic overview.
+      await handleAnalyze(targetFile, { context: questionText, allowAi });
     } else if (questionText) {
-      await handleAsk(questionText);
+      await handleAsk(questionText, undefined, allowAi);
     }
   };
 
   const handleRetry = (retryFile) => {
     if (retryFile) {
-      handleAnalyze(retryFile);
+      // Same text as the first attempt. AI stays on only if it was on then AND is still ticked now.
+      const original = analyzeOptsRef.current.get(retryFile) || {};
+      handleAnalyze(retryFile, {
+        context: original.context,
+        allowAi: original.allowAi === true && aiConsent === true,
+      });
     }
   };
 
@@ -247,19 +259,17 @@ export function DiscoverPage() {
     const cacheKey = `${result.runId}:${finding.findingId}`;
 
     // Cache per runId:findingId so repeated clicks do not re-call the API
-    if (
-      explanations[cacheKey]?.loading ||
-      explanations[cacheKey]?.status ||
-      explanations[cacheKey]?.error
-    ) {
+    // A result fetched with AI off may be fetched again once the user turns AI on.
+    const cached = explanations[cacheKey];
+    const upgradeToAi = aiConsent === true && !cached?.loading && cached?.status && cached.aiRequested !== true;
+    if (!upgradeToAi && (cached?.loading || cached?.status || cached?.error)) {
       return;
     }
 
+    // Keep what we already have while an AI upgrade is fetched.
     setExplanations((prev) => ({
       ...prev,
-      [cacheKey]: {
-        loading: true,
-      },
+      [cacheKey]: upgradeToAi ? { ...cached, loading: true } : { loading: true },
     }));
 
     try {
@@ -267,13 +277,14 @@ export function DiscoverPage() {
         runId: result.runId,
         findingId: finding.findingId,
         sourceName: result.sourceName,
-        allowAi: true,
+        allowAi: aiConsent === true,
       });
 
       setExplanations((prev) => ({
         ...prev,
         [cacheKey]: {
           loading: false,
+          aiRequested: aiConsent === true,
           status: response.status,
           reason: response.reason,
           explanation: response.explanation,
@@ -284,6 +295,14 @@ export function DiscoverPage() {
         },
       }));
     } catch (err) {
+      if (upgradeToAi) {
+        // A failed AI upgrade must not throw away the good deterministic explanation.
+        setExplanations((prev) => ({
+          ...prev,
+          [cacheKey]: { ...cached, loading: false, aiRequested: true, aiError: err.message || "AI explanation failed." },
+        }));
+        return;
+      }
       setExplanations((prev) => ({
         ...prev,
         [cacheKey]: {
@@ -331,6 +350,8 @@ export function DiscoverPage() {
           onFileRemove={handleFileRemove}
           onSend={handleComposerSend}
           loading={loading}
+          aiConsent={aiConsent}
+          onAiConsentChange={setAiConsent}
         />
       </div>
     </div>
